@@ -64,60 +64,18 @@ func appendFieldList(dst []byte, kvList []interface{}, stack bool, ctx context.C
 		case []byte:
 			dst = enc.AppendBytes(dst, val)
 		case error:
-			switch m := ErrorMarshalFunc(val).(type) {
-			case nil:
-				dst = enc.AppendNil(dst)
-			case LogObjectMarshaler:
-				dst = appendObject(dst, m, stack, ctx, hooks)
-			case error:
-				if isNilValue(m) {
-					dst = enc.AppendNil(dst)
-				} else {
-					dst = enc.AppendString(dst, m.Error())
-				}
-			case string:
-				dst = enc.AppendString(dst, m)
-			default:
-				dst = enc.AppendInterface(dst, m)
-			}
+			dst = marshalErr(val).appendOrNil(dst, stack, ctx, hooks)
 
 			if stack && ErrorStackMarshaler != nil {
-				switch m := ErrorStackMarshaler(val).(type) {
-				case nil:
-					return dst // do nothing with nil errors
-				case LogObjectMarshaler:
-					dst = enc.AppendKey(dst, ErrorStackFieldName)
-					dst = appendObject(dst, m, stack, ctx, hooks)
-				case error:
-					dst = enc.AppendKey(dst, ErrorStackFieldName)
-					dst = enc.AppendString(dst, m.Error())
-				case string:
-					dst = enc.AppendKey(dst, ErrorStackFieldName)
-					dst = enc.AppendString(dst, m)
-				default:
-					dst = enc.AppendKey(dst, ErrorStackFieldName)
-					dst = enc.AppendInterface(dst, m)
-				}
+				// A nil stack value only omits the stack field; the rest of
+				// the key/value list must still be written.
+				dst = marshalErrUsing(ErrorStackMarshaler, val).
+					appendField(dst, ErrorStackFieldName, stack, ctx, hooks)
 			}
 		case []error:
 			dst = enc.AppendArrayStart(dst)
 			for i, err := range val {
-				switch m := ErrorMarshalFunc(err).(type) {
-				case nil:
-					dst = enc.AppendNil(dst)
-				case LogObjectMarshaler:
-					dst = appendObject(dst, m, stack, ctx, hooks)
-				case error:
-					if isNilValue(m) {
-						dst = enc.AppendNil(dst)
-					} else {
-						dst = enc.AppendString(dst, m.Error())
-					}
-				case string:
-					dst = enc.AppendString(dst, m)
-				default:
-					dst = enc.AppendInterface(dst, m)
-				}
+				dst = marshalErr(err).appendOrNil(dst, stack, ctx, hooks)
 
 				if i < (len(val) - 1) {
 					dst = enc.AppendArrayDelim(dst)

@@ -181,21 +181,8 @@ func (c Context) RawJSON(key string, b []byte) Context {
 // AnErr adds the field key with serialized err to the logger context.
 // If err is nil, no field is added.
 func (c Context) AnErr(key string, err error) Context {
-	switch m := ErrorMarshalFunc(err).(type) {
-	case nil:
-		return c
-	case LogObjectMarshaler:
-		return c.Object(key, m)
-	case error:
-		if isNilValue(m) {
-			return c
-		}
-		return c.Str(key, m.Error())
-	case string:
-		return c.Str(key, m)
-	default:
-		return c.Interface(key, m)
-	}
+	c.l.context = marshalErr(err).appendField(c.l.context, key, c.l.stack, c.l.ctx, c.l.hooks)
+	return c
 }
 
 // Errs adds the field key with errs as an array of serialized errors to the
@@ -208,18 +195,10 @@ func (c Context) Errs(key string, errs []error) Context {
 // Err adds the field "error" with serialized err to the logger context.
 func (c Context) Err(err error) Context {
 	if c.l.stack && ErrorStackMarshaler != nil {
-		switch m := ErrorStackMarshaler(err).(type) {
-		case nil:
-			return c // do nothing with nil errors
-		case LogObjectMarshaler:
-			c = c.Object(ErrorStackFieldName, m)
-		case error:
-			c = c.Str(ErrorStackFieldName, m.Error())
-		case string:
-			c = c.Str(ErrorStackFieldName, m)
-		default:
-			c = c.Interface(ErrorStackFieldName, m)
-		}
+		// A nil stack value means there is no stack trace to attach. It must
+		// not suppress the error field below.
+		c.l.context = marshalErrUsing(ErrorStackMarshaler, err).
+			appendField(c.l.context, ErrorStackFieldName, c.l.stack, c.l.ctx, c.l.hooks)
 	}
 
 	return c.AnErr(ErrorFieldName, err)

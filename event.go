@@ -423,21 +423,8 @@ func (e *Event) AnErr(key string, err error) *Event {
 	if e == nil {
 		return e
 	}
-	switch m := ErrorMarshalFunc(err).(type) {
-	case nil:
-		return e
-	case LogObjectMarshaler:
-		return e.Object(key, m)
-	case error:
-		if isNilValue(m) {
-			return e
-		}
-		return e.Str(key, m.Error())
-	case string:
-		return e.Str(key, m)
-	default:
-		return e.Interface(key, m)
-	}
+	e.buf = marshalErr(err).appendField(e.buf, key, e.stack, e.ctx, e.ch)
+	return e
 }
 
 // Errs adds the field key with errs as an array of serialized errors to the
@@ -464,19 +451,10 @@ func (e *Event) Err(err error) *Event {
 	}
 
 	if e.stack && ErrorStackMarshaler != nil {
-		switch m := ErrorStackMarshaler(err).(type) {
-		case nil:
-			// ErrorStackMarshaler returned nil — the error has no stack trace to
-			// attach. Fall through and still log the error via AnErr below.
-		case LogObjectMarshaler:
-			e = e.Object(ErrorStackFieldName, m)
-		case error:
-			e = e.Str(ErrorStackFieldName, m.Error())
-		case string:
-			e = e.Str(ErrorStackFieldName, m)
-		default:
-			e = e.Interface(ErrorStackFieldName, m)
-		}
+		// A nil stack value means there is no stack trace to attach. It must
+		// not suppress the error field below.
+		e.buf = marshalErrUsing(ErrorStackMarshaler, err).
+			appendField(e.buf, ErrorStackFieldName, e.stack, e.ctx, e.ch)
 	}
 
 	return e.AnErr(ErrorFieldName, err)

@@ -625,10 +625,12 @@ func TestEvent_FieldsWithErrorAndStackMarshalerNil(t *testing.T) {
 	log := New(&buf)
 
 	err := errors.New("test error")
-	log.Log().Stack().Fields([]interface{}{"error", err}).Msg("test message")
+	log.Log().Stack().Fields([]interface{}{"error", err, "after", "value"}).Msg("test message")
 
 	got := buf.String()
-	want := `{"error":"test error","message":"test message"}` + "\n" // No stack field because marshaler returned nil
+	// No stack field because the marshaler returned nil, but trailing fields
+	// must not be truncated.
+	want := `{"error":"test error","after":"value","message":"test message"}` + "\n"
 	if got != want {
 		t.Errorf("Event.Fields() with error and nil stack marshaler = %q, want %q", got, want)
 	}

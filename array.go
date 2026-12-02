@@ -105,41 +105,14 @@ func (a *Array) RawJSON(val []byte) *Array {
 
 // Err serializes and appends the err to the array.
 func (a *Array) Err(err error) *Array {
-	switch m := ErrorMarshalFunc(err).(type) {
-	case nil:
-		a.buf = enc.AppendNil(enc.AppendArrayDelim(a.buf))
-	case LogObjectMarshaler:
-		a = a.Object(m)
-	case error:
-		if !isNilValue(m) {
-			a.buf = enc.AppendString(enc.AppendArrayDelim(a.buf), m.Error())
-		}
-	case string:
-		a.buf = enc.AppendString(enc.AppendArrayDelim(a.buf), m)
-	default:
-		a.buf = enc.AppendInterface(enc.AppendArrayDelim(a.buf), m)
-	}
-
+	a.buf = marshalErr(err).appendArrayElement(a.buf, a.stack, a.ctx, a.ch)
 	return a
 }
 
 // Errs serializes and appends errors to the array.
 func (a *Array) Errs(errs []error) *Array {
 	for _, err := range errs {
-		switch m := ErrorMarshalFunc(err).(type) {
-		case nil:
-			a = a.Interface(nil)
-		case LogObjectMarshaler:
-			a = a.Object(m)
-		case error:
-			if !isNilValue(m) {
-				a = a.Str(m.Error())
-			}
-		case string:
-			a = a.Str(m)
-		default:
-			a = a.Interface(m)
-		}
+		a.buf = marshalErr(err).appendArrayElement(a.buf, a.stack, a.ctx, a.ch)
 	}
 	return a
 }
