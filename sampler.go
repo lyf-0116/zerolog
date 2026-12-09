@@ -66,14 +66,26 @@ type BurstSampler struct {
 	// events are always rejected after the burst.
 	NextSampler Sampler
 
-	counter uint32
-	resetAt int64
+	// window is the single atomic owner of the current time window: its
+	// deadline and its event count live in one burstWindow reached through a
+	// single atomic pointer. Rollover and counting are linearized through the
+	// CAS loop in admitBurst, so a boundary crossing can never split the
+	// window deadline from its counter and admit more than Burst events.
+	window atomic.Pointer[burstWindow]
+}
+
+// burstWindow is one rate-limiting period. deadline is fixed for the window
+// and is the UnixNano timestamp at which it ends; count is incremented
+// atomically and the window creator accounts for event number one.
+type burstWindow struct {
+	deadline int64
+	count    uint32
 }
 
 // Sample implements the Sampler interface.
 func (s *BurstSampler) Sample(lvl Level) bool {
 	if s.Burst > 0 && s.Period > 0 {
-		if s.inc() <= s.Burst {
+		if s.admitBurst() {
 			return true
 		}
 	}
@@ -83,23 +95,31 @@ func (s *BurstSampler) Sample(lvl Level) bool {
 	return s.NextSampler.Sample(lvl)
 }
 
-func (s *BurstSampler) inc() uint32 {
+// admitBurst consumes one burst slot for the event's time window and reports
+// whether the event is within Burst. The clock is read once per decision so
+// that every retry of the CAS loop attributes the event to the same window.
+func (s *BurstSampler) admitBurst() bool {
 	now := TimestampFunc().UnixNano()
-	resetAt := atomic.LoadInt64(&s.resetAt)
-	var c uint32
-	if now >= resetAt {
-		c = 1
-		atomic.StoreUint32(&s.counter, c)
-		newResetAt := now + s.Period.Nanoseconds()
-		reset := atomic.CompareAndSwapInt64(&s.resetAt, resetAt, newResetAt)
-		if !reset {
-			// Lost the race with another goroutine trying to reset.
-			c = atomic.AddUint32(&s.counter, 1)
+	period := s.Period.Nanoseconds()
+	burst := s.Burst
+	for {
+		current := s.window.Load()
+		if current != nil && now < current.deadline {
+			// Once the burst is saturated the decision is fixed for the rest
+			// of the window; avoid an atomic RMW on every overflow event so
+			// contended callers do not ping-pong the counter cache line. The
+			// authoritative slot decision below still uses the Add result.
+			if atomic.LoadUint32(&current.count) >= burst {
+				return false
+			}
+			count := atomic.AddUint32(&current.count, 1)
+			return count <= burst
 		}
-	} else {
-		c = atomic.AddUint32(&s.counter, 1)
+		next := &burstWindow{deadline: now + period, count: 1}
+		if s.window.CompareAndSwap(current, next) {
+			return true
+		}
 	}
-	return c
 }
 
 // LevelSampler applies a different sampler for each level.
@@ -110,25 +130,25 @@ type LevelSampler struct {
 func (s LevelSampler) Sample(lvl Level) bool {
 	switch lvl {
 	case TraceLevel:
-		if s.TraceSampler != nil {
-			return s.TraceSampler.Sample(lvl)
-		}
+		return sampleForLevel(s.TraceSampler, lvl)
 	case DebugLevel:
-		if s.DebugSampler != nil {
-			return s.DebugSampler.Sample(lvl)
-		}
+		return sampleForLevel(s.DebugSampler, lvl)
 	case InfoLevel:
-		if s.InfoSampler != nil {
-			return s.InfoSampler.Sample(lvl)
-		}
+		return sampleForLevel(s.InfoSampler, lvl)
 	case WarnLevel:
-		if s.WarnSampler != nil {
-			return s.WarnSampler.Sample(lvl)
-		}
+		return sampleForLevel(s.WarnSampler, lvl)
 	case ErrorLevel:
-		if s.ErrorSampler != nil {
-			return s.ErrorSampler.Sample(lvl)
-		}
+		return sampleForLevel(s.ErrorSampler, lvl)
 	}
 	return true
+}
+
+// sampleForLevel delegates to the level-specific sampler when one is
+// configured. A missing sampler keeps the historical default of accepting
+// the event.
+func sampleForLevel(sampler Sampler, lvl Level) bool {
+	if sampler == nil {
+		return true
+	}
+	return sampler.Sample(lvl)
 }
